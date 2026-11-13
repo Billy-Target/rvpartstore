@@ -94,6 +94,35 @@ def _apply_map_floor(df, map_list):
     return df
 
 
+def _apply_rma_min_price(df, min_price_df, upc_col, mask):
+    """Sales floor for RMA new items (inventory.ibs_rma_min_price): for rows in
+    `mask`, new_price = max(new_price, min_price) matched on int(upc). Adds a
+    bool column 'rma_floor_raised' (True where the floor raised new_price) so
+    the caller can lift compareAtPrice afterwards. None / empty frame -> no
+    price change."""
+    df = df.copy()
+    df["rma_floor_raised"] = False
+    if min_price_df is None or len(min_price_df) == 0:
+        return df
+
+    # digits only and short enough for int64: a bad table row must never abort the pricing run
+    upc_text = min_price_df["upc"].astype(str)
+    keep = upc_text.str.isdigit() & (upc_text.str.lstrip("0").str.len().between(1, 18))
+    floors = min_price_df.loc[keep].copy()
+    if floors.empty:
+        return df
+    floors["_floor_key"] = upc_text[keep].astype(numpy.int64).astype(str)
+    floors["min_price"] = floors["min_price"].astype(float)
+    floor_by_upc = floors.drop_duplicates(subset="_floor_key").set_index("_floor_key")["min_price"]
+
+    keys = df[upc_col].astype(numpy.int64).astype(str)
+    floor = keys.map(floor_by_upc).astype(float)
+    raised = mask.reindex(df.index, fill_value=False).astype(bool) & floor.notna() & (floor > df["new_price"])
+    df.loc[raised, "new_price"] = floor[raised]
+    df["rma_floor_raised"] = raised
+    return df
+
+
 def _get_changed_items(df, google_enabled):
     """Port of the old get_changed_items(), modified per P3 (exact
     target-vs-current quantity compare instead of bucket-vs-bucket) and V6
@@ -341,7 +370,7 @@ def _filter_amazon_repricer_pass2(repricer):
 
 
 def compute_changes(in_store_df, feed_df, amazon_df, rma_sheet_df, restricted_df, map_df,
-                    upc_exception_df, settings):
+                    upc_exception_df, settings, min_price_df=None):
     # P2: UPC-less split (option b) happens before anything else. This also
     # sidesteps the old `.astype('int64')` crash on NULL UPC.
     upc_mask = in_store_df["upc"].notna() & in_store_df["upc"].astype(str).str.isdigit()
@@ -440,6 +469,10 @@ def compute_changes(in_store_df, feed_df, amazon_df, rma_sheet_df, restricted_df
     merged_upc_items.loc[merged_upc_items["_merge"] == "both", "new_price"] = merged_upc_items["my_price"]
     merged_upc_items.loc[merged_upc_items["new_price"].isna(), "new_price"] = merged_upc_items["price"]
     merged_upc_items = _apply_map_floor(merged_upc_items, map_df)
+    # RMA sales floor: only rows sold from IB (new AU-IB / NW sku)
+    merged_upc_items = _apply_rma_min_price(
+        merged_upc_items, min_price_df, "upc", merged_upc_items["lowest_vendor"] == "IB"
+    )
 
     merged_upc_items["int_upc"] = merged_upc_items["upc"].astype("int64")
     upc_exception = upc_exception_df.copy()
@@ -453,6 +486,10 @@ def compute_changes(in_store_df, feed_df, amazon_df, rma_sheet_df, restricted_df
     merged_upc_items.loc[merged_upc_items["_merge"] == "both", "compareAtPrice"] = (
         merged_upc_items["my_price"] / DISCOUNT_RATE
     )
+    raised_upc = merged_upc_items["rma_floor_raised"]
+    merged_upc_items.loc[raised_upc, "compareAtPrice"] = merged_upc_items.loc[
+        raised_upc, ["compareAtPrice", "new_price"]
+    ].max(axis=1)
 
     # R13: $0 guard — NaN or <=0 computed price: no price change emitted
     # (achieved by snapping new_price back to the store's current price, which
@@ -506,8 +543,17 @@ def compute_changes(in_store_df, feed_df, amazon_df, rma_sheet_df, restricted_df
     merged_rma.loc[merged_rma["new_price"].isna(), "rma quantity"] = 0
     merged_rma.loc[merged_rma["new_price"].isna(), "new_price"] = merged_rma["rma price"]
     merged_rma["lowest_vendor"] = "IB"
+    # RMA sales floor (lowest_vendor is always IB here)
+    merged_rma = merged_rma.reset_index(drop=True)
+    merged_rma = _apply_rma_min_price(
+        merged_rma, min_price_df, "upc", pandas.Series(True, index=merged_rma.index)
+    )
     merged_rma["compareAtPrice"] = merged_rma["new_price"] / DISCOUNT_RATE
     merged_rma["compareAtPrice"] = merged_rma["compareAtPrice"].astype("float").round(2)
+    raised_rma = merged_rma["rma_floor_raised"]
+    merged_rma.loc[raised_rma, "compareAtPrice"] = merged_rma.loc[
+        raised_rma, ["compareAtPrice", "new_price"]
+    ].max(axis=1)
 
     # R13 again, same rule, for the RMA path.
     zero_price_mask_rma = merged_rma["new_price"].isna() | (merged_rma["new_price"] <= 0)

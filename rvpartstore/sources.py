@@ -252,6 +252,48 @@ def load_map_list(db):
     return df
 
 
+RMA_GRADE_TIERS = {"NW": 1.0, "OB": 0.85, "UE": 0.70, "UG": 0.60}
+
+
+def load_rma_min_prices(db):
+    """select upc, min_price, grade from inventory.ibs_rma_min_price -> columns
+    ['upc','min_price'] where min_price is the NEW-equivalent base
+    (min_price / tier[grade]; unknown/NULL grade -> NW). If the grade column is
+    missing, retry without it (all NW). Optional input: any other error or 0
+    rows -> warning and an empty frame (never GuardError)."""
+    empty = pandas.DataFrame(columns=["upc", "min_price"])
+    try:
+        try:
+            conn = db.connect()
+            try:
+                rows, _columns = db_mod.run_query(
+                    conn, "select upc, min_price, grade from inventory.ibs_rma_min_price;")
+            finally:
+                conn.close()
+            df = pandas.DataFrame(rows, columns=["upc", "min_price", "grade"])
+        except Exception as grade_exc:
+            log.warning("RMA min price grade column not readable, treating all rows as NW: %s", grade_exc)
+            conn = db.connect()
+            try:
+                rows, _columns = db_mod.run_query(conn, "select upc, min_price from inventory.ibs_rma_min_price;")
+            finally:
+                conn.close()
+            df = pandas.DataFrame(rows, columns=["upc", "min_price"])
+            df["grade"] = "NW"
+        if not df.empty:
+            tiers = df["grade"].map(
+                lambda g: RMA_GRADE_TIERS.get(str(g).strip().upper(), 1.0) if g is not None else 1.0)
+            df["min_price"] = [float(p) / t for p, t in zip(df["min_price"], tiers)]
+            df = df[["upc", "min_price"]]
+    except Exception as exc:
+        log.warning("RMA min price table not loaded, no sales floors applied: %s", exc)
+        return empty
+    if df.empty:
+        log.warning("inventory.ibs_rma_min_price returned 0 rows, no sales floors applied")
+        return empty
+    return df
+
+
 def load_upc_exceptions(settings):
     df = pandas.read_excel(settings.upc_exception_path, index_col=None, dtype=str)
     return df

@@ -219,6 +219,7 @@ def _upload_rv(settings, force_breaker):
         restricted_df = sources.load_restricted_skus(db)
         map_df = sources.load_map_list(db)
         upc_exception_df = sources.load_upc_exceptions(settings)
+        min_price_df = sources.load_rma_min_prices(db)  # optional, never raises
     except GuardError as exc:
         log.error("abort pricing/push: %s", exc)
         return
@@ -228,7 +229,8 @@ def _upload_rv(settings, force_breaker):
 
     try:
         changeset = pricing.compute_changes(
-            snap, feed_df, amazon_df, rma_df, restricted_df, map_df, upc_exception_df, settings
+            snap, feed_df, amazon_df, rma_df, restricted_df, map_df, upc_exception_df, settings,
+            min_price_df=min_price_df,
         )
     except Exception:
         log.exception("abort pricing/push: compute_changes failed")
