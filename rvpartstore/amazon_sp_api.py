@@ -5,7 +5,7 @@ import time
 
 from sp_api.base import Marketplaces, ReportType
 from sp_api.api import Reports
-
+from datetime import datetime, timedelta, timezone
 
 def _credentials(settings):
     return dict(
@@ -18,17 +18,30 @@ def _credentials(settings):
     )
 
 
-def create_amazon_report(settings, out_path, poll_s=5, max_polls=120):
+def create_amazon_report(settings, out_path, poll_s=15, max_polls=120):
     """Request GET_MERCHANT_LISTINGS_ALL_DATA and download it to out_path.
-    Bounded polling (max_polls * poll_s seconds, 10 min) instead of the old
-    `while ...: continue` with no cap; the report can take >5 min to build.
+    Bounded polling (max_polls * poll_s seconds, 30 min) instead of the old
+    `while ...: continue` with no cap; the report can take >10 min to build.
     On timeout the caller falls back to the previous report (sources.py)."""
     reports = Reports(credentials=_credentials(settings), marketplace=Marketplaces.CA)
-    created = reports.create_report(
-        reportType=ReportType.GET_MERCHANT_LISTINGS_ALL_DATA, reportOptions={"custom": "true"})
-    # Use our own report id (the old code took the first IN_PROGRESS report of
-    # this type, which can be another job's request for the same report).
-    report_id = created.payload.get("reportId")
+
+    # Attempt to reuse existing reports generated within 30 minutes from now
+    created_since = datetime.now(timezone.utc) - timedelta(minutes=30)
+    existing = reports.get_reports(
+        reportTypes=[ReportType.GET_MERCHANT_LISTINGS_ALL_DATA],
+        createdSince=created_since.isoformat(),
+        pageSize=10
+    )
+    report_list = existing.payload.get("reports", [])
+    if report_list:
+        # Most recent report
+        latest_report = max(report_list, key=lambda r: r["createdTime"])
+        report_id = latest_report["reportId"]
+    else:
+        created = reports.create_report(
+            reportType=ReportType.GET_MERCHANT_LISTINGS_ALL_DATA, reportOptions={"custom": "true"})
+        report_id = created.payload.get("reportId")
+
     if not report_id:
         raise RuntimeError("amazon report: create_report returned no reportId: %s" % created.payload)
 

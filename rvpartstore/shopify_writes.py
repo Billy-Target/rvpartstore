@@ -39,6 +39,7 @@ def update_prices(client, prices_df, settings):
         _write_dry_run_csv(settings, "prices", prices_df)
         return _summary(len(prices_df.index), 0, 0)
 
+    log.info('Starting price update...')
     mutation = """mutation productVariantsBulkUpdate($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
         productVariantsBulkUpdate(productId: $productId, variants: $variants) {
             product { id }
@@ -71,6 +72,8 @@ def update_prices(client, prices_df, settings):
             failed += 1
         else:
             succeeded += 1
+        if attempted % 1000 == 0:
+            log.info(f"attempted {attempted} price updates...")
     return _summary(attempted, succeeded, failed)
 
 

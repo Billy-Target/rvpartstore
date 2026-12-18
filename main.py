@@ -221,7 +221,7 @@ def _upload_rv(settings, force_breaker):
         upc_exception_df = sources.load_upc_exceptions(settings)
         min_price_df = sources.load_rma_min_prices(db)  # optional, never raises
     except GuardError as exc:
-        log.error("abort pricing/push: %s", exc)
+        log.exception("abort pricing/push: %s", exc)
         return
     except Exception:
         log.exception("abort pricing/push: unexpected error loading pricing inputs")

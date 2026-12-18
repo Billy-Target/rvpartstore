@@ -431,7 +431,8 @@ def compute_changes(in_store_df, feed_df, amazon_df, rma_sheet_df, restricted_df
 
     # ---- default RMA-only price/qty (old 687-691) ----
     rma_only.loc[rma_only["rma price"].isna(), "rma quantity"] = 0
-    rma_only.loc[rma_only["rma price"] == 0, "rma quantity"] = 2000 * DISCOUNT_RATE
+    rma_only.loc[rma_only["rma price"] == 0, "rma quantity"] = 0
+    rma_only.loc[rma_only["rma price"] == 0, "rma price"] = 2000 * DISCOUNT_RATE
     rma_only.loc[rma_only["rma price"].isna(), "rma price"] = 3 * rma_only["Cost CAD @"].astype("float")
     rma_only["rma price"] = rma_only["rma price"].fillna(2000).astype("float") * DISCOUNT_RATE
 
